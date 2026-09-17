@@ -15,6 +15,11 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["react-icons", "recharts", "@huggingface/hub"],
   },
+  // versionUtils.ts reads process.env.DATASET_URL, but the viewer fetches from
+  // the browser (episode-viewer.tsx is "use client"), where Next only exposes
+  // NEXT_PUBLIC_* by default. Forwarding it here makes the documented
+  // DATASET_URL work client-side too.
+  env: { DATASET_URL: process.env.DATASET_URL ?? "" },
   generateBuildId: () => packageJson.version,
 };
 
