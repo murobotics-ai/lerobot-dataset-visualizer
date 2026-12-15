@@ -1,6 +1,7 @@
 import {
   asyncBufferFromUrl,
   cachedAsyncBuffer,
+  parquetMetadataAsync,
   parquetRead,
   parquetReadObjects,
   type AsyncBuffer,
@@ -103,6 +104,22 @@ export async function readParquetAsObjects(
     rowStart: options?.rowStart,
     rowEnd: options?.rowEnd,
   }) as Promise<Record<string, unknown>[]>;
+}
+
+// Episode navigation needs camera, frame and task metadata. The per-feature
+// stats lists can be hundreds of columns wide and are never read here.
+export async function readEpisodeMetadataRows(file: ParquetFile) {
+  const metadata = await parquetMetadataAsync(file);
+  // Keep the schema for nested values. Project at the row-group level so
+  // hyparquet can still coalesce adjacent ranges (explicit columns issue
+  // one request per column in hyparquet 1.25).
+  const row_groups = metadata.row_groups.map((group) => ({
+    ...group,
+    columns: group.columns.filter(
+      (column) => !column.meta_data?.path_in_schema[0]?.startsWith("stats/"),
+    ),
+  }));
+  return parquetReadObjects({ file, metadata: { ...metadata, row_groups } });
 }
 
 // Convert a 2D array to a CSV string

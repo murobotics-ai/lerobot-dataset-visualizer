@@ -3,6 +3,8 @@ import {
   formatStringWithVars,
   arrayToCSV,
   getRows,
+  readEpisodeMetadataRows,
+  readParquetAsObjects,
 } from "@/utils/parquetUtils";
 import { PADDING } from "@/utils/constants";
 
@@ -144,4 +146,30 @@ describe("getRows", () => {
     expect(rows.length).toBe(1);
     expect(rows[0]).toEqual([0.75]);
   });
+});
+
+test("episode metadata skips stats and keeps task lists, camera and fallback keys", async () => {
+  const bytes = await Bun.file(
+    new URL("./episode.parquet", import.meta.url),
+  ).arrayBuffer();
+  const ranges: number[] = [];
+  const rows = await readEpisodeMetadataRows({
+    byteLength: bytes.byteLength,
+    slice(start, end) {
+      ranges.push(start);
+      return bytes.slice(start, end);
+    },
+  });
+  expect(rows).toEqual([
+    {
+      episode_index: 42n,
+      tasks: ["fold"],
+      "videos/front/chunk_index": 7n,
+      "0": 13n,
+    },
+  ]);
+  // One footer read and one coalesced data read.
+  expect(ranges).toHaveLength(2);
+  const all = await readParquetAsObjects(bytes);
+  expect(all[0]["stats/action/mean"]).toEqual([1, 2]);
 });

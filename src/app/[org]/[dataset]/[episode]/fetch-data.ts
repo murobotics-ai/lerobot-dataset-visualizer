@@ -3,6 +3,7 @@ import {
   fetchParquetFile,
   formatStringWithVars,
   readParquetAsObjects,
+  readEpisodeMetadataRows,
 } from "@/utils/parquetUtils";
 import { pick } from "@/utils/pick";
 import {
@@ -1386,7 +1387,7 @@ async function* iterateEpisodeMetadataFilesV3(
     let rows: Record<string, unknown>[];
     try {
       const buf = await fetchParquetFile(url);
-      rows = await readParquetAsObjects(buf, []);
+      rows = await readEpisodeMetadataRows(buf);
     } catch {
       if (fileIndex === 0) return;
       chunkIndex++;
@@ -1601,7 +1602,7 @@ export async function loadAllEpisodeLengthsV3(
       const url = buildVersionedUrl(repoId, version, path);
       try {
         const buf = await fetchParquetFile(url);
-        const rows = await readParquetAsObjects(buf, []);
+        const rows = await readEpisodeMetadataRows(buf);
         if (rows.length === 0 && fileIndex > 0) break;
         for (const row of rows) {
           const parsed = parseEpisodeRowSimple(row);
