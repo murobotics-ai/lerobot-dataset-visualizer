@@ -417,57 +417,64 @@ export async function getAdjacentEpisodesVideoInfo(
     const totalEpisodes = info.total_episodes;
     const adjacentVideos: AdjacentEpisodeVideos[] = [];
 
-    // Calculate adjacent episode IDs
+    const episodeIds: number[] = [];
     for (let offset = -radius; offset <= radius; offset++) {
       if (offset === 0) continue; // Skip current episode
 
       const episodeId = currentEpisodeId + offset;
-      if (episodeId >= 0 && episodeId < totalEpisodes) {
-        try {
-          let videosInfo: VideoInfo[] = [];
+      if (episodeId >= 0 && episodeId < totalEpisodes)
+        episodeIds.push(episodeId);
+    }
 
-          if (version === "v3.0") {
-            const episodeMetadata = await loadEpisodeMetadataV3Simple(
-              repoId,
-              version,
-              episodeId,
-            );
-            videosInfo = extractVideoInfoV3WithSegmentation(
-              repoId,
-              version,
-              info,
-              episodeMetadata,
-            );
-          } else {
-            // For v2.x, use simpler video info extraction
-            if (info.video_path) {
-              const chunkSize = Math.max(1, info.chunks_size || 1000);
-              const episode_chunk = Math.floor(episodeId / chunkSize);
-              videosInfo = Object.entries(info.features)
-                .filter(([, value]) => value.dtype === "video")
-                .map(([key, value]) => {
-                  const videoPath = formatStringWithVars(info.video_path!, {
-                    video_key: key,
-                    episode_chunk: episode_chunk
-                      .toString()
-                      .padStart(PADDING.CHUNK_INDEX, "0"),
-                    episode_index: episodeId
-                      .toString()
-                      .padStart(PADDING.EPISODE_INDEX, "0"),
-                  });
-                  return {
-                    filename: key,
-                    url: buildVersionedUrl(repoId, version, videoPath),
-                    isGrayscale: isGrayscaleShape(value.shape),
-                  };
+    // Decode each metadata file at most once, even when neighbors span chunks.
+    const metadata =
+      version === "v3.0"
+        ? await findEpisodeMetadataV3(
+            iterateEpisodeMetadataFilesV3(repoId, version),
+            episodeIds,
+          )
+        : null;
+    for (const episodeId of episodeIds) {
+      try {
+        let videosInfo: VideoInfo[] = [];
+        if (metadata) {
+          const episodeMetadata = metadata.get(episodeId);
+          if (!episodeMetadata) continue;
+          videosInfo = extractVideoInfoV3WithSegmentation(
+            repoId,
+            version,
+            info,
+            episodeMetadata,
+          );
+        } else {
+          // For v2.x, use simpler video info extraction
+          if (info.video_path) {
+            const chunkSize = Math.max(1, info.chunks_size || 1000);
+            const episode_chunk = Math.floor(episodeId / chunkSize);
+            videosInfo = Object.entries(info.features)
+              .filter(([, value]) => value.dtype === "video")
+              .map(([key, value]) => {
+                const videoPath = formatStringWithVars(info.video_path!, {
+                  video_key: key,
+                  episode_chunk: episode_chunk
+                    .toString()
+                    .padStart(PADDING.CHUNK_INDEX, "0"),
+                  episode_index: episodeId
+                    .toString()
+                    .padStart(PADDING.EPISODE_INDEX, "0"),
                 });
-            }
+                return {
+                  filename: key,
+                  url: buildVersionedUrl(repoId, version, videoPath),
+                  isGrayscale: isGrayscaleShape(value.shape),
+                };
+              });
           }
-
-          adjacentVideos.push({ episodeId, videosInfo });
-        } catch {
-          // Skip failed episodes silently
         }
+
+        adjacentVideos.push({ episodeId, videosInfo });
+      } catch {
+        // Skip failed episodes silently
       }
     }
 
@@ -1406,20 +1413,52 @@ async function* iterateEpisodeMetadataFilesV3(
   }
 }
 
-// Metadata loading for v3.0 episodes
+export async function findEpisodeMetadataV3(
+  files: AsyncIterable<Record<string, unknown>[]>,
+  episodeIds: number[],
+): Promise<Map<number, EpisodeMetadataV3>> {
+  const pending = new Set(episodeIds);
+  const found = new Map<number, EpisodeMetadataV3>();
+  if (pending.size === 0) return found;
+
+  try {
+    for await (const rows of files) {
+      for (const row of rows) {
+        // Wide rows can have hundreds of keys. Only expand their camera
+        // metadata on a match. Leave legacy and string IDs to the parser.
+        const id = row?.episode_index;
+        if (
+          (typeof id === "number" || typeof id === "bigint") &&
+          !pending.has(bigIntToNumber(id))
+        )
+          continue;
+        const metadata = parseEpisodeRowSimple(row);
+        if (pending.delete(metadata.episode_index)) {
+          found.set(metadata.episode_index, metadata);
+          if (pending.size === 0) return found;
+        }
+      }
+    }
+  } catch (error) {
+    // Prefetch is best effort. A later bad file must not discard earlier
+    // neighbors. Single-episode loads still propagate the original failure.
+    if (found.size === 0) throw error;
+  }
+  return found;
+}
+
 async function loadEpisodeMetadataV3Simple(
   repoId: string,
   version: string,
   episodeId: number,
 ): Promise<EpisodeMetadataV3> {
-  for await (const rows of iterateEpisodeMetadataFilesV3(repoId, version)) {
-    for (const row of rows) {
-      if (parseEpisodeRowSimple(row).episode_index === episodeId) {
-        return parseEpisodeRowSimple(row);
-      }
-    }
-  }
-  throw new Error(`Episode ${episodeId} not found in metadata`);
+  const rows = await findEpisodeMetadataV3(
+    iterateEpisodeMetadataFilesV3(repoId, version),
+    [episodeId],
+  );
+  const metadata = rows.get(episodeId);
+  if (!metadata) throw new Error(`Episode ${episodeId} not found in metadata`);
+  return metadata;
 }
 
 // Simple parser for episode row - focuses on key fields for episodes

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   computeColumnMinMax,
+  findEpisodeMetadataV3,
   extractLanguageAtoms,
 } from "@/app/[org]/[dataset]/[episode]/fetch-data";
 import type { ChartRow } from "@/app/[org]/[dataset]/[episode]/fetch-data";
@@ -452,5 +453,76 @@ describe("v3.0 episode metadata row parsing helpers", () => {
         5,
       );
     }
+  });
+});
+
+describe("findEpisodeMetadataV3", () => {
+  test("uses the first match across files and stops once all IDs are found", async () => {
+    async function* files() {
+      yield [
+        { episode_index: 7n, tasks: ["first"], "videos/left/file_index": 5n },
+      ];
+      yield [
+        { episode_index: 7n, tasks: ["duplicate"] },
+        { "0": 4n, "7": 1.25, "8": 2.5 },
+      ];
+      throw Error("unnecessary metadata read");
+    }
+    const rows = await findEpisodeMetadataV3(files(), [4, 7, 4]);
+    expect(rows.size).toBe(2);
+    expect(rows.get(7)?.tasks).toEqual(["first"]);
+    expect(rows.get(7)?.["videos/left/file_index"]).toBe(5);
+    expect(rows.get(4)?.video_from_timestamp).toBe(1.25);
+    expect(rows.get(4)?.video_to_timestamp).toBe(2.5);
+  });
+
+  test("keeps available episodes when another is missing", async () => {
+    async function* files() {
+      yield [
+        { episode_index: "3" },
+        {
+          episode_index: 1n,
+          get tasks() {
+            throw new Error("unrelated row parsed");
+          },
+        },
+      ];
+    }
+    const rows = await findEpisodeMetadataV3(files(), [3, 5]);
+    expect([...rows.keys()]).toEqual([3]);
+  });
+
+  test("preserves neighbors found before a file or row failure", async () => {
+    async function* files() {
+      yield [{ episode_index: 2n }];
+      throw Error("file failed");
+    }
+    async function* malformed() {
+      yield [
+        { episode_index: 2n },
+        {
+          episode_index: 3n,
+          get tasks() {
+            throw Error("malformed row");
+          },
+        },
+      ];
+    }
+    for (const source of [files(), malformed()]) {
+      const rows = await findEpisodeMetadataV3(source, [2, 3]);
+      expect([...rows.keys()]).toEqual([2]);
+    }
+    await expect(findEpisodeMetadataV3(files(), [3])).rejects.toThrow(
+      "file failed",
+    );
+  });
+
+  test("does not request files if there are no neighbors", async () => {
+    const files = {
+      async *[Symbol.asyncIterator]() {
+        throw new Error("unexpected read");
+      },
+    };
+    expect((await findEpisodeMetadataV3(files, [])).size).toBe(0);
   });
 });
