@@ -155,7 +155,7 @@ test("episode metadata skips stats and keeps task lists, camera and fallback key
   const ranges: number[] = [];
   const rows = await readEpisodeMetadataRows({
     byteLength: bytes.byteLength,
-    slice(start, end) {
+    slice(start: number, end?: number) {
       ranges.push(start);
       return bytes.slice(start, end);
     },
